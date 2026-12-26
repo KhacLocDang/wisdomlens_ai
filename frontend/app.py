@@ -208,34 +208,57 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
     # Text-to-Speech (TTS) Control Section
     st.divider()
     with st.expander("🔊 Đọc câu trả lời (Text-to-Speech / Read Aloud)", expanded=False):
+        tts_provider = st.selectbox(
+            "Nhà cung cấp giọng đọc / TTS provider",
+            ["gemini", "openai"],
+            format_func=lambda provider: {
+                "gemini": "Google Gemini",
+                "openai": "OpenAI Realtime",
+            }[provider],
+            key=f"{key_prefix}_tts_provider",
+        )
+        st.caption("Giọng đọc được tạo bởi AI.")
         tts_content_option = st.radio(
             "Nội dung đọc",
             ["Câu hỏi và câu trả lời", "Chỉ câu trả lời"],
             horizontal=True,
             key=f"{key_prefix}_tts_content",
-            help="Khi chọn chỉ câu trả lời, câu hỏi sẽ không được gửi đến Gemini TTS.",
+            help="Khi chọn chỉ câu trả lời, câu hỏi sẽ không được gửi đến dịch vụ TTS.",
         )
         include_question_in_tts = tts_content_option == "Câu hỏi và câu trả lời"
 
         tts_col_voice, tts_col_model, tts_col_action = st.columns([2, 2, 1])
 
-        tts_voices = load_tts_voices()
+        tts_voices = load_tts_voices(tts_provider)
         voice_map = {
             f"{v['name']} - {v.get('description', '')}": v["id"]
             for v in tts_voices
-        } if tts_voices else {"Aoede": "Aoede"}
+        } if tts_voices else {}
 
-        tts_models = load_tts_models()
+        tts_models = load_tts_models(tts_provider)
         model_map = {
             m.get("display_name", m["id"]): m["id"]
             for m in tts_models
-        } if tts_models else {"Gemini (gemini-2.0-flash)": "gemini-2.0-flash"}
+        } if tts_models else {}
+
+        if not voice_map:
+            st.error(f"Không tải được danh sách giọng đọc của {tts_provider}.")
+            fallback_voice = "marin" if tts_provider == "openai" else "Aoede"
+            voice_map = {fallback_voice: fallback_voice}
+        if not model_map:
+            st.error(f"Không tải được danh sách model của {tts_provider}.")
+            fallback_model = (
+                "gpt-realtime-2.1-mini"
+                if tts_provider == "openai"
+                else "gemini-2.5-flash-preview-tts"
+            )
+            model_map = {fallback_model: fallback_model}
 
         with tts_col_voice:
             selected_v_label = st.selectbox(
                 "Giọng đọc / Voice",
                 list(voice_map.keys()),
-                key=f"{key_prefix}_voice",
+                key=f"{key_prefix}_{tts_provider}_voice",
             )
             chosen_voice = voice_map[selected_v_label]
 
@@ -243,7 +266,7 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
             selected_m_label = st.selectbox(
                 "TTS Model",
                 list(model_map.keys()),
-                key=f"{key_prefix}_model",
+                key=f"{key_prefix}_{tts_provider}_model",
             )
             chosen_model = model_map[selected_m_label]
 
@@ -257,12 +280,13 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
             if not text_to_speak.strip():
                 st.warning("Không có nội dung văn bản để đọc.")
             else:
-                with st.spinner("Đang tạo giọng nói qua Gemini TTS..."):
+                with st.spinner(f"Đang tạo giọng nói qua {tts_provider} TTS..."):
                     try:
                         tts_res = requests.post(
                             f"{BACKEND_URL}/tts/synthesize",
                             json={
                                 "text": text_to_speak,
+                                "provider": tts_provider,
                                 "voice": chosen_voice,
                                 "model": chosen_model,
                                 "language": data.get("language", "vi"),
@@ -279,6 +303,9 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
         inquiry_id = data.get("id")
         if inquiry_id is not None:
             if data.get("audio_available"):
+                saved_provider = data.get("audio_provider")
+                if saved_provider:
+                    st.caption(f"Audio đã lưu được tạo bằng {saved_provider}.")
                 play_col, delete_col = st.columns(2)
                 with play_col:
                     if st.button("▶️ Phát audio đã lưu", key=f"{key_prefix}_play_saved"):
@@ -347,6 +374,7 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
                                 f"{BACKEND_URL}/inquiries/{inquiry_id}/audio",
                                 json={
                                     "text": text_to_speak,
+                                    "provider": tts_provider,
                                     "voice": chosen_voice,
                                     "model": chosen_model,
                                     "language": data.get("language", "vi"),
@@ -540,22 +568,58 @@ def load_models(provider: str | None = None) -> list[dict]:
 
 
 @st.cache_data(ttl=600)
-def load_tts_models() -> list[dict]:
+def load_tts_models(provider: str = "gemini") -> list[dict]:
     try:
-        response = requests.get(f"{BACKEND_URL}/tts/models", timeout=20)
+        response = requests.get(
+            f"{BACKEND_URL}/tts/models",
+            params={"provider": provider},
+            timeout=20,
+        )
         response.raise_for_status()
         return response.json()
     except Exception:
-        return [{"id": "gemini-2.0-flash", "display_name": "Gemini (gemini-2.0-flash)"}]
+        if provider == "openai":
+            return [
+                {
+                    "id": "gpt-realtime-2.1-mini",
+                    "display_name": "OpenAI Realtime 2.1 Mini",
+                }
+            ]
+        return [
+            {
+                "id": "gemini-2.5-flash-preview-tts",
+                "display_name": "Gemini (gemini-2.5-flash-preview-tts)",
+            }
+        ]
 
 
 @st.cache_data(ttl=600)
-def load_tts_voices() -> list[dict]:
+def load_tts_voices(provider: str = "gemini") -> list[dict]:
     try:
-        response = requests.get(f"{BACKEND_URL}/tts/voices", timeout=20)
+        response = requests.get(
+            f"{BACKEND_URL}/tts/voices",
+            params={"provider": provider},
+            timeout=20,
+        )
         response.raise_for_status()
         return response.json()
     except Exception:
+        if provider == "openai":
+            return [
+                {"id": voice, "name": voice, "description": "OpenAI Realtime voice"}
+                for voice in (
+                    "marin",
+                    "alloy",
+                    "ash",
+                    "ballad",
+                    "cedar",
+                    "coral",
+                    "echo",
+                    "sage",
+                    "shimmer",
+                    "verse",
+                )
+            ]
         return [
             {"id": "Aoede", "name": "Aoede", "description": "Expressive & Melodic (Nữ)"},
             {"id": "Kore", "name": "Kore", "description": "Warm & Natural (Nữ)"},
@@ -621,7 +685,7 @@ def render_manual_research_tab() -> None:
 
     question = st.text_area(
         "Câu hỏi nghiên cứu",
-        placeholder="Nhập câu hỏi cần nghiên cứu. Bạn có thể yêu cầu AI bên ngoài phân tích qua nhiều góc nhìn.",
+        placeholder="Nhập câu hỏi cần nghiên cứu. Bạn có thể yêu cầu AI bên ngoài phân tích qua nhiều góc nhìn. (Lưu ý hạn chế dùng các AI review lẫn nhau nếu chế độ thu thập dữ liệu để train model AI được bật, vì sẽ vướng vào điểm mơ hồ không được dùng Output để train model cạnh tranh vv...)",
         height=100,
         key="manual_research_question",
     )
@@ -941,7 +1005,7 @@ with tab_ask:
 
     question = st.text_area(
         "Câu hỏi",
-        placeholder="Vì sao con người sợ thất bại?",
+        placeholder="Vì sao con người sợ thất bại? (Lưu ý hạn chế dùng các AI review lẫn nhau nếu chế độ thu thập dữ liệu để train model AI được bật, vì sẽ vướng vào điểm mơ hồ không được dùng Output để train model cạnh tranh vv...)",
         height=120,
     )
 

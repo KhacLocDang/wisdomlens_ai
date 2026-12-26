@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 Language = Literal["vi", "en"]
 Conciseness = Literal["brief", "balanced", "detailed"]
+TTSProvider = Literal["gemini", "openai"]
 
 
 class AskRequest(BaseModel):
@@ -111,6 +112,7 @@ class InquiryDetail(AskResponse):
     audio_mime_type: str | None = None
     audio_voice: str | None = None
     audio_model: str | None = None
+    audio_provider: TTSProvider | None = None
     answer_type: str = "generated"
     manual_fields: list[str] = Field(default_factory=list)
     ai_source: str | None = None
@@ -153,6 +155,7 @@ class InquiryAudioResponse(BaseModel):
     audio_mime_type: str | None = None
     audio_voice: str | None = None
     audio_model: str | None = None
+    audio_provider: TTSProvider | None = None
     audio_created_at: datetime | None = None
 
 
@@ -213,15 +216,19 @@ class TTSModelInfo(BaseModel):
 
 class TTSRequest(BaseModel):
     text: str = Field(..., min_length=1, examples=["Cuộc sống là một hành trình liên tục thay đổi."])
+    provider: TTSProvider = Field(
+        default="gemini",
+        description="TTS provider. Defaults to Gemini for backward compatibility.",
+    )
     voice: str | None = Field(
         default=None,
-        examples=["Aoede", "Puck"],
-        description="Gemini prebuilt voice name. Defaults to GEMINI_TTS_VOICE if omitted.",
+        examples=["Aoede", "marin"],
+        description="Provider-specific voice. Defaults to the selected provider's configured voice.",
     )
     model: str | None = Field(
         default=None,
-        examples=["gemini-2.0-flash", "gemini-2.5-flash"],
-        description="Gemini TTS model. Defaults to GEMINI_TTS_MODEL if omitted.",
+        examples=["gemini-2.5-flash-preview-tts", "gpt-realtime-2.1-mini"],
+        description="Provider-specific TTS model. Defaults to the selected provider's configured model.",
     )
     language: Language = "vi"
 

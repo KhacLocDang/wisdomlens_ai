@@ -184,14 +184,17 @@ WisdomLens AI allows flexible switching between multiple AI providers:
 
 ## Feature: Text-to-Speech (TTS)
 
-WisdomLens AI includes native Text-to-Speech (TTS) using the Google Gemini API:
+WisdomLens AI includes on-demand Text-to-Speech (TTS) using Google Gemini or OpenAI Realtime:
 - **Audio Output:** Converts synthesized wisdom answers into expressive speech on demand.
 - **Read Content:** Choose to read the question together with the answer or only the answer. The current default keeps the existing behavior and includes both; the selection applies to both immediate playback generation and saving audio for an inquiry.
-- **Prebuilt Voices:** Choose from 5 voices (`Aoede`, `Kore`, `Puck`, `Charon`, `Fenrir`).
+- **Provider and voices:** Gemini remains the default and supports `Aoede`, `Kore`, `Puck`, `Charon`, and `Fenrir`. OpenAI Realtime is also selectable, with its Realtime voices and `gpt-realtime-2.1-mini` model.
 - **Configuration (`.env`):**
   - `GEMINI_TTS_MODEL`: default TTS model (e.g. `gemini-3.8-flash-tts`).
   - `GEMINI_TTS_VOICE`: default voice (e.g. `Aoede`).
+  - `OPENAI_API_KEY`: required to use OpenAI Realtime TTS.
+  - `OPENAI_TTS_MODEL` and `OPENAI_TTS_VOICE`: optional OpenAI defaults (`gpt-realtime-2.1-mini`, `marin`).
 - **Gemini API compatibility:** TTS model discovery and synthesis use the Gemini `v1beta` API. The backend requires `google-genai>=2.25.0`; after changing this dependency, rebuild the backend image with `docker compose up -d --build backend`.
+- **OpenAI implementation:** Uses the Python Realtime WebSocket SDK (`openai[realtime]`) with text input and PCM audio output, wrapped as WAV. Realtime is a conversational model rather than a dedicated TTS model; check Vietnamese pronunciation and verbatim reading quality before relying on it. The voice is AI-generated.
 - **Streamlit UI:** Click **"🔊 Đọc câu trả lời (Read Aloud)"** in the answer panel to generate and listen to the audio directly in your browser.
 
 ### Saved Audio for Answers
@@ -199,7 +202,7 @@ WisdomLens AI includes native Text-to-Speech (TTS) using the Google Gemini API:
 Audio can also be saved with an inquiry from the History answer view:
 
 - **Create and replay:** Generate audio on demand, then play the saved file later from that inquiry.
-- **Storage:** Audio files are stored outside PostgreSQL at `data/audio/inquiry_<id>.wav`. The inquiry row stores the filename, MIME type, voice, TTS model, and creation time.
+- **Storage:** Audio files are stored outside PostgreSQL at `data/audio/inquiry_<id>.wav`. The inquiry row stores the filename, MIME type, voice, TTS model, provider, and creation time. Apply the new Alembic migration with `cd backend` then `alembic upgrade head` before saving audio after updating.
 - **Docker persistence:** Compose mounts `./data/audio` on the host at `/data/audio` in the backend container, so container recreation does not discard the audio files.
 - **Delete:** The answer's delete control removes the application file and clears its metadata from PostgreSQL. It does not delete copies already backed up to OneDrive.
 - **Scope:** Saved-audio controls are available for inquiries opened from History. The immediate `/ask` response does not include its saved inquiry ID yet.

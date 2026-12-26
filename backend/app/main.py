@@ -49,6 +49,7 @@ from app.schemas import (
     PromptUpdateRequest,
     TTSModelInfo,
     TTSRequest,
+    TTSProvider,
     TTSVoiceInfo,
 )
 from app.services.prompt_service import (
@@ -75,7 +76,8 @@ from app.services.providers.claude import get_claude_model_max_output_tokens
 from app.services.tts_service import (
     list_tts_models,
     list_tts_voices,
-    synthesize_speech,
+    resolve_tts_selection,
+    synthesize_tts,
 )
 
 logger = logging.getLogger(__name__)
@@ -121,23 +123,24 @@ def list_models_endpoint(provider: Optional[str] = Query(None, description="Opti
 
 
 @app.get("/tts/models", response_model=list[TTSModelInfo])
-def list_tts_models_endpoint():
-    """List available Gemini Text-to-Speech models."""
-    return list_tts_models()
+def list_tts_models_endpoint(provider: TTSProvider = Query("gemini")):
+    """List available Text-to-Speech models for the selected provider."""
+    return list_tts_models(provider)
 
 
 @app.get("/tts/voices", response_model=list[TTSVoiceInfo])
-def list_tts_voices_endpoint():
-    """List available Gemini Text-to-Speech voices."""
-    return list_tts_voices()
+def list_tts_voices_endpoint(provider: TTSProvider = Query("gemini")):
+    """List available Text-to-Speech voices for the selected provider."""
+    return list_tts_voices(provider)
 
 
 @app.post("/tts/synthesize")
 def synthesize_speech_endpoint(request: TTSRequest):
     """Synthesize text into speech audio and return audio stream."""
     try:
-        audio_bytes, mime_type = synthesize_speech(
+        audio_bytes, mime_type = synthesize_tts(
             text=request.text,
+            provider=request.provider,
             voice=request.voice,
             model=request.model,
             language=request.language,
@@ -591,6 +594,7 @@ def create_manual_research_endpoint(
         audio_mime_type=inquiry.audio_mime_type,
         audio_voice=inquiry.audio_voice,
         audio_model=inquiry.audio_model,
+        audio_provider=getattr(inquiry, "audio_provider", None),
         answer_type=inquiry.answer_type,
         manual_fields=[],
         ai_source=None,
@@ -630,6 +634,7 @@ def get_inquiry_endpoint(inquiry_id: int, db: Session = Depends(get_db)):
         audio_mime_type=inquiry.audio_mime_type,
         audio_voice=inquiry.audio_voice,
         audio_model=inquiry.audio_model,
+        audio_provider=getattr(inquiry, "audio_provider", None),
         answer_type=inquiry.answer_type or "generated",
         manual_fields=inquiry.manual_fields or [],
         ai_source=inquiry.ai_source,
@@ -683,6 +688,7 @@ def update_inquiry_endpoint(
         audio_mime_type=updated.audio_mime_type,
         audio_voice=updated.audio_voice,
         audio_model=updated.audio_model,
+        audio_provider=getattr(updated, "audio_provider", None),
         answer_type=updated.answer_type or "generated",
         manual_fields=updated.manual_fields or [],
         ai_source=updated.ai_source,
@@ -731,6 +737,7 @@ def fork_inquiry_endpoint(
         audio_mime_type=None,
         audio_voice=None,
         audio_model=None,
+        audio_provider=None,
         answer_type=forked.answer_type or "generated",
         manual_fields=forked.manual_fields or [],
         ai_source=forked.ai_source,
@@ -751,8 +758,9 @@ def save_inquiry_audio_endpoint(
         raise HTTPException(status_code=404, detail="Inquiry not found")
 
     try:
-        audio_bytes, mime_type = synthesize_speech(
+        audio_bytes, mime_type = synthesize_tts(
             text=request.text,
+            provider=request.provider,
             voice=request.voice,
             model=request.model,
             language=request.language,
@@ -766,6 +774,11 @@ def save_inquiry_audio_endpoint(
         raise HTTPException(status_code=500, detail=f"Audio generation failed: {exc}") from exc
 
     root = get_audio_storage_root()
+    model_id, voice_name = resolve_tts_selection(
+        request.provider,
+        voice=request.voice,
+        model=request.model,
+    )
     file_path = root / f"inquiry_{inquiry_id}.wav"
     file_path.parent.mkdir(parents=True, exist_ok=True)
     file_path.write_bytes(audio_bytes)
@@ -775,8 +788,9 @@ def save_inquiry_audio_endpoint(
         inquiry,
         audio_filename=file_path.name,
         audio_mime_type=mime_type,
-        audio_voice=request.voice,
-        audio_model=request.model,
+        audio_voice=voice_name,
+        audio_model=model_id,
+        audio_provider=request.provider,
     )
     return InquiryAudioResponse(
         inquiry_id=inquiry_id,
@@ -785,6 +799,7 @@ def save_inquiry_audio_endpoint(
         audio_mime_type=updated.audio_mime_type,
         audio_voice=updated.audio_voice,
         audio_model=updated.audio_model,
+        audio_provider=getattr(updated, "audio_provider", None),
         audio_created_at=getattr(updated, "audio_created_at", None),
     )
 
@@ -827,5 +842,6 @@ def delete_inquiry_audio_endpoint(inquiry_id: int, db: Session = Depends(get_db)
         audio_mime_type=None,
         audio_voice=None,
         audio_model=None,
+        audio_provider=None,
         audio_created_at=None,
     )

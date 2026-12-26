@@ -1,4 +1,9 @@
+import asyncio
+import base64
+import io
+import wave
 from types import SimpleNamespace
+from typing import Any
 
 from fastapi.testclient import TestClient
 
@@ -77,6 +82,143 @@ def test_synthesize_speech_uses_v1beta(monkeypatch):
     assert observed["generate_content"]["model"] == "gemini-2.5-flash-preview-tts"
 
 
+def test_synthesize_openai_speech_uses_realtime_and_wraps_pcm_as_wav(monkeypatch):
+    observed: dict[str, Any] = {}
+    pcm_audio = b"\x01\x00\x02\x00"
+
+    class FakeConnection:
+        def __init__(self):
+            self.session = SimpleNamespace(update=self._record_session_update)
+            self.conversation = SimpleNamespace(
+                item=SimpleNamespace(create=self._record_item_create)
+            )
+            self.response = SimpleNamespace(create=self._record_response_create)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+        async def _record_session_update(self, **kwargs):
+            observed["session"] = kwargs["session"]
+
+        async def _record_item_create(self, **kwargs):
+            observed["item"] = kwargs["item"]
+
+        async def _record_response_create(self):
+            observed["response_created"] = True
+
+        def __aiter__(self):
+            async def events():
+                yield SimpleNamespace(
+                    type="response.output_audio.delta",
+                    delta=base64.b64encode(pcm_audio).decode("ascii"),
+                )
+                yield SimpleNamespace(
+                    type="response.done",
+                    response=SimpleNamespace(status="completed"),
+                )
+
+            return events()
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            observed["client"] = kwargs
+            self.realtime = SimpleNamespace(
+                connect=lambda **connect_kwargs: self._connect(**connect_kwargs)
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def _connect(self, **kwargs):
+            observed["connect"] = kwargs
+            return FakeConnection()
+
+    monkeypatch.setattr(tts_service, "get_openai_api_key", lambda: "test-key")
+    monkeypatch.setattr(tts_service, "AsyncOpenAI", FakeClient)
+
+    audio, mime_type = tts_service.synthesize_openai_speech(
+        "Xin chào.",
+        voice="marin",
+        model="gpt-realtime-2.1-mini",
+    )
+
+    with wave.open(io.BytesIO(audio), "rb") as wav_file:
+        assert wav_file.getframerate() == 24000
+        assert wav_file.getnchannels() == 1
+        assert wav_file.getsampwidth() == 2
+        assert wav_file.readframes(wav_file.getnframes()) == pcm_audio
+
+    assert mime_type == "audio/wav"
+    assert observed["connect"] == {"model": "gpt-realtime-2.1-mini"}
+    assert observed["session"]["output_modalities"] == ["audio"]
+    assert observed["session"]["audio"]["output"]["voice"] == "marin"
+    assert observed["item"]["content"] == [{"type": "input_text", "text": "Xin chào."}]
+    assert observed["response_created"] is True
+
+
+def test_synthesize_openai_speech_rejects_missing_key(monkeypatch):
+    monkeypatch.setattr(tts_service, "get_openai_api_key", lambda: None)
+
+    try:
+        tts_service.synthesize_openai_speech("Xin chào.")
+    except ValueError as exc:
+        assert "OPENAI_API_KEY" in str(exc)
+    else:
+        raise AssertionError("Expected missing OpenAI API key to be rejected")
+
+
+def test_synthesize_openai_speech_rejects_empty_audio(monkeypatch):
+    class FakeConnection:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+        session = SimpleNamespace(update=lambda **kwargs: asyncio.sleep(0))
+        conversation = SimpleNamespace(
+            item=SimpleNamespace(create=lambda **kwargs: asyncio.sleep(0))
+        )
+        response = SimpleNamespace(create=lambda: asyncio.sleep(0))
+
+        def __aiter__(self):
+            async def events():
+                yield SimpleNamespace(
+                    type="response.done",
+                    response=SimpleNamespace(status="completed"),
+                )
+
+            return events()
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.realtime = SimpleNamespace(
+                connect=lambda **connect_kwargs: FakeConnection()
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return False
+
+    monkeypatch.setattr(tts_service, "get_openai_api_key", lambda: "test-key")
+    monkeypatch.setattr(tts_service, "AsyncOpenAI", FakeClient)
+
+    try:
+        tts_service.synthesize_openai_speech("Xin chào.")
+    except RuntimeError as exc:
+        assert "empty audio" in str(exc)
+    else:
+        raise AssertionError("Expected an empty OpenAI audio response to fail")
+
+
 def test_list_tts_voices():
     response = client.get("/tts/voices")
     assert response.status_code == 200
@@ -85,6 +227,23 @@ def test_list_tts_voices():
     voice_ids = [v["id"] for v in voices]
     assert "Aoede" in voice_ids
     assert "Puck" in voice_ids
+
+
+def test_list_openai_tts_models_and_voices():
+    models_response = client.get("/tts/models", params={"provider": "openai"})
+    voices_response = client.get("/tts/voices", params={"provider": "openai"})
+
+    assert models_response.status_code == 200
+    assert models_response.json() == [
+        {"id": "gpt-realtime-2.1-mini", "display_name": "OpenAI Realtime 2.1 Mini"}
+    ]
+    assert voices_response.status_code == 200
+    assert "marin" in [voice["id"] for voice in voices_response.json()]
+
+
+def test_tts_endpoints_reject_unknown_provider():
+    assert client.get("/tts/models", params={"provider": "unknown"}).status_code == 422
+    assert client.get("/tts/voices", params={"provider": "unknown"}).status_code == 422
 
 
 def test_tts_synthesize_validation_empty_text():
@@ -108,11 +267,12 @@ def test_tts_synthesize_success(monkeypatch):
         wf.writeframes(b"\x00" * 4800)
     dummy_wav_bytes = wav_buffer.getvalue()
 
-    def fake_synthesize_speech(text, voice=None, model=None, language="vi"):
+    def fake_synthesize_tts(text, provider="gemini", voice=None, model=None, language="vi"):
         assert len(text) > 0
+        assert provider == "gemini"
         return dummy_wav_bytes, "audio/wav"
 
-    monkeypatch.setattr("app.main.synthesize_speech", fake_synthesize_speech)
+    monkeypatch.setattr("app.main.synthesize_tts", fake_synthesize_tts)
 
     response = client.post(
         "/tts/synthesize",
@@ -127,3 +287,48 @@ def test_tts_synthesize_success(monkeypatch):
     assert response.status_code == 200
     assert response.headers["content-type"] == "audio/wav"
     assert len(response.content) == len(dummy_wav_bytes)
+
+
+def test_tts_synthesize_routes_to_openai_provider(monkeypatch):
+    observed = {}
+
+    def fake_synthesize_tts(**kwargs):
+        observed.update(kwargs)
+        return b"fake-wav", "audio/wav"
+
+    monkeypatch.setattr("app.main.synthesize_tts", fake_synthesize_tts)
+
+    response = client.post(
+        "/tts/synthesize",
+        json={
+            "text": "Xin chào.",
+            "provider": "openai",
+            "voice": "marin",
+            "model": "gpt-realtime-2.1-mini",
+            "language": "vi",
+        },
+    )
+
+    assert response.status_code == 200
+    assert observed == {
+        "text": "Xin chào.",
+        "provider": "openai",
+        "voice": "marin",
+        "model": "gpt-realtime-2.1-mini",
+        "language": "vi",
+    }
+
+
+def test_tts_synthesize_defaults_to_gemini(monkeypatch):
+    observed = {}
+
+    def fake_synthesize_tts(**kwargs):
+        observed.update(kwargs)
+        return b"fake-wav", "audio/wav"
+
+    monkeypatch.setattr("app.main.synthesize_tts", fake_synthesize_tts)
+
+    response = client.post("/tts/synthesize", json={"text": "Xin chào."})
+
+    assert response.status_code == 200
+    assert observed["provider"] == "gemini"

@@ -88,6 +88,14 @@ def get_openai_model() -> str:
     return os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip()
 
 
+def get_openai_tts_model() -> str:
+    return os.getenv("OPENAI_TTS_MODEL", "gpt-realtime-2.1-mini").strip()
+
+
+def get_openai_tts_voice() -> str:
+    return os.getenv("OPENAI_TTS_VOICE", "marin").strip()
+
+
 def get_embedding_api_key() -> str | None:
     return os.getenv("EMBEDDING_API_KEY") or os.getenv("GEMINI_API_KEY") or None
 

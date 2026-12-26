@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import base64
+import asyncio
 import io
 import logging
 import time
 import wave
-from typing import Any
 
 from google import genai
 from google.genai import types
+from openai import AsyncOpenAI
 
 from app.config import (
     FALLBACK_GEMINI_TTS_MODELS,
@@ -18,6 +19,9 @@ from app.config import (
     get_gemini_api_key,
     get_gemini_tts_model,
     get_gemini_tts_voice,
+    get_openai_api_key,
+    get_openai_tts_model,
+    get_openai_tts_voice,
     normalize_model_id,
 )
 
@@ -27,6 +31,26 @@ _tts_models_cache: list[dict] | None = None
 _tts_models_cache_at: float = 0.0
 _TTS_MODELS_CACHE_TTL_SECONDS = 600  # 10 minutes
 _GEMINI_TTS_API_VERSION = "v1beta"
+_OPENAI_REALTIME_TTS_SAMPLE_RATE = 24000
+_OPENAI_REALTIME_TTS_TIMEOUT_SECONDS = 180
+OPENAI_TTS_MODELS = [
+    {"id": "gpt-realtime-2.1-mini", "display_name": "OpenAI Realtime 2.1 Mini"}
+]
+OPENAI_TTS_VOICES = [
+    {"id": voice, "name": voice, "description": "OpenAI Realtime voice"}
+    for voice in (
+        "alloy",
+        "ash",
+        "ballad",
+        "cedar",
+        "coral",
+        "echo",
+        "marin",
+        "sage",
+        "shimmer",
+        "verse",
+    )
+]
 
 _TTS_EXCLUDE_FRAGMENTS = (
     "embedding",
@@ -75,8 +99,23 @@ def _create_gemini_tts_client(api_key: str) -> genai.Client:
     )
 
 
-def list_tts_models() -> list[dict]:
+def list_tts_models(provider: str = "gemini") -> list[dict]:
     """List Gemini TTS models via Google AI API, with short cache and fallback."""
+    if provider == "openai":
+        configured_model = get_openai_tts_model()
+        return [
+            {
+                "id": configured_model,
+                "display_name": (
+                    OPENAI_TTS_MODELS[0]["display_name"]
+                    if configured_model == OPENAI_TTS_MODELS[0]["id"]
+                    else configured_model
+                ),
+            }
+        ]
+    if provider != "gemini":
+        raise ValueError(f"Unsupported TTS provider: {provider}")
+
     global _tts_models_cache, _tts_models_cache_at
 
     now = time.time()
@@ -123,9 +162,36 @@ def list_tts_models() -> list[dict]:
         return _fallback_tts_model_list()
 
 
-def list_tts_voices() -> list[dict]:
-    """Return list of supported Gemini TTS voices."""
+def list_tts_voices(provider: str = "gemini") -> list[dict]:
+    """Return the supported voices for a TTS provider."""
+    if provider == "openai":
+        configured_voice = get_openai_tts_voice().lower()
+        return sorted(
+            OPENAI_TTS_VOICES,
+            key=lambda voice: (voice["id"].lower() != configured_voice, voice["id"]),
+        )
+    if provider != "gemini":
+        raise ValueError(f"Unsupported TTS provider: {provider}")
     return GEMINI_TTS_VOICES
+
+
+def resolve_tts_selection(
+    provider: str,
+    voice: str | None = None,
+    model: str | None = None,
+) -> tuple[str, str]:
+    """Resolve the selected or configured model and voice for a provider."""
+    if provider == "gemini":
+        return (
+            (model or get_gemini_tts_model()).strip(),
+            (voice or get_gemini_tts_voice()).strip(),
+        )
+    if provider == "openai":
+        return (
+            (model or get_openai_tts_model()).strip(),
+            (voice or get_openai_tts_voice()).strip(),
+        )
+    raise ValueError(f"Unsupported TTS provider: {provider}")
 
 
 def pcm_to_wav(
@@ -245,3 +311,146 @@ def synthesize_speech(
             mime_type = "audio/wav"
 
     return audio_bytes, mime_type
+
+
+class _OpenAIRealtimeTTSError(RuntimeError):
+    """Safe, user-facing failure from the OpenAI Realtime TTS adapter."""
+
+
+async def _synthesize_openai_realtime_audio(
+    text: str,
+    voice: str,
+    model: str,
+    language: str,
+    api_key: str,
+) -> bytes:
+    language_instruction = (
+        "Read the provided text exactly as written in Vietnamese. Do not translate, "
+        "summarize, paraphrase, or add any words."
+        if language == "vi"
+        else "Read the provided text exactly as written in English. Do not translate, "
+        "summarize, paraphrase, or add any words."
+    )
+
+    async with AsyncOpenAI(api_key=api_key) as client:
+        async with client.realtime.connect(model=model) as connection:
+            await connection.session.update(
+                session={
+                    "type": "realtime",
+                    "model": model,
+                    "instructions": language_instruction,
+                    "output_modalities": ["audio"],
+                    "audio": {
+                        "output": {
+                            "format": {
+                                "type": "audio/pcm",
+                                "rate": _OPENAI_REALTIME_TTS_SAMPLE_RATE,
+                            },
+                            "voice": voice,
+                        }
+                    },
+                }
+            )
+            await connection.conversation.item.create(
+                item={
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": text}],
+                }
+            )
+            await connection.response.create()
+
+            audio_parts: list[bytes] = []
+            async for event in connection:
+                if event.type == "error":
+                    raise _OpenAIRealtimeTTSError(
+                        "OpenAI Realtime returned an error while generating speech."
+                    )
+                if event.type == "response.output_audio.delta":
+                    try:
+                        audio_parts.append(base64.b64decode(event.delta, validate=True))
+                    except (ValueError, TypeError) as exc:
+                        raise _OpenAIRealtimeTTSError(
+                            "OpenAI Realtime returned invalid audio data."
+                        ) from exc
+                elif event.type == "response.done":
+                    if event.response.status != "completed":
+                        raise _OpenAIRealtimeTTSError(
+                            "OpenAI Realtime did not complete speech generation."
+                        )
+                    break
+            else:
+                raise _OpenAIRealtimeTTSError(
+                    "OpenAI Realtime disconnected before speech generation completed."
+                )
+
+    pcm_audio = b"".join(audio_parts)
+    if not pcm_audio:
+        raise _OpenAIRealtimeTTSError("OpenAI Realtime returned empty audio.")
+    if len(pcm_audio) % 2:
+        raise _OpenAIRealtimeTTSError("OpenAI Realtime returned invalid PCM audio.")
+    return pcm_audio
+
+
+def synthesize_openai_speech(
+    text: str,
+    voice: str | None = None,
+    model: str | None = None,
+    language: str = "vi",
+) -> tuple[bytes, str]:
+    """Generate WAV audio from text using OpenAI's Realtime API.
+
+    This synchronous adapter matches the existing Gemini TTS service contract.
+    """
+    clean_text = (text or "").strip()
+    if not clean_text:
+        raise ValueError("Text content cannot be empty for speech synthesis")
+
+    api_key = get_openai_api_key()
+    if not api_key:
+        raise ValueError("OPENAI_API_KEY is not configured for Text-to-Speech")
+
+    model_id = (model or get_openai_tts_model()).strip()
+    voice_name = (voice or get_openai_tts_voice()).strip()
+    if not model_id or not voice_name:
+        raise ValueError("OpenAI TTS model and voice must not be empty")
+
+    try:
+        pcm_audio = asyncio.run(
+            asyncio.wait_for(
+                _synthesize_openai_realtime_audio(
+                    text=clean_text,
+                    voice=voice_name,
+                    model=model_id,
+                    language=language,
+                    api_key=api_key,
+                ),
+                timeout=_OPENAI_REALTIME_TTS_TIMEOUT_SECONDS,
+            )
+        )
+    except asyncio.TimeoutError as exc:
+        raise _OpenAIRealtimeTTSError("OpenAI Realtime TTS request timed out.") from exc
+    except _OpenAIRealtimeTTSError:
+        raise
+    except Exception as exc:
+        logger.warning("OpenAI Realtime TTS request failed (%s)", type(exc).__name__)
+        raise _OpenAIRealtimeTTSError(
+            "OpenAI Realtime TTS request failed. Check the OpenAI configuration and retry."
+        ) from exc
+
+    return pcm_to_wav(pcm_audio, sample_rate=_OPENAI_REALTIME_TTS_SAMPLE_RATE), "audio/wav"
+
+
+def synthesize_tts(
+    text: str,
+    provider: str = "gemini",
+    voice: str | None = None,
+    model: str | None = None,
+    language: str = "vi",
+) -> tuple[bytes, str]:
+    """Synthesize speech with the requested provider; Gemini remains the default."""
+    if provider == "gemini":
+        return synthesize_speech(text, voice=voice, model=model, language=language)
+    if provider == "openai":
+        return synthesize_openai_speech(text, voice=voice, model=model, language=language)
+    raise ValueError(f"Unsupported TTS provider: {provider}")
