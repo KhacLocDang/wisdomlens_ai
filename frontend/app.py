@@ -218,6 +218,46 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
             key=f"{key_prefix}_tts_provider",
         )
         st.caption("Giọng đọc được tạo bởi AI.")
+        tts_project_id = None
+        if tts_provider == "openai":
+            tts_projects = load_tts_projects("openai")
+            project_name_counts = {}
+            for project in tts_projects:
+                project_name_counts[project["name"]] = (
+                    project_name_counts.get(project["name"], 0) + 1
+                )
+            project_labels = {
+                (
+                    f"{project['name']} ({project['id']})"
+                    if project_name_counts[project["name"]] > 1
+                    else project["name"]
+                ): project["id"]
+                for project in tts_projects
+            }
+            project_map = {
+                label: project_id
+                for label, project_id in project_labels.items()
+            } if tts_projects else {"Default Project": "default"}
+            default_project_name = next(
+                (
+                    (
+                        f"{project['name']} ({project['id']})"
+                        if project_name_counts[project["name"]] > 1
+                        else project["name"]
+                    )
+                    for project in tts_projects
+                    if project.get("is_default")
+                ),
+                list(project_map.keys())[0],
+            )
+            default_project_index = list(project_map.keys()).index(default_project_name)
+            selected_project_name = st.selectbox(
+                "OpenAI Project",
+                list(project_map.keys()),
+                index=default_project_index,
+                key=f"{key_prefix}_openai_tts_project",
+            )
+            tts_project_id = project_map[selected_project_name]
         tts_content_option = st.radio(
             "Nội dung đọc",
             ["Câu hỏi và câu trả lời", "Chỉ câu trả lời"],
@@ -287,6 +327,7 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
                             json={
                                 "text": text_to_speak,
                                 "provider": tts_provider,
+                                "project_id": tts_project_id,
                                 "voice": chosen_voice,
                                 "model": chosen_model,
                                 "language": data.get("language", "vi"),
@@ -304,8 +345,16 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
         if inquiry_id is not None:
             if data.get("audio_available"):
                 saved_provider = data.get("audio_provider")
+                saved_project_name = data.get("audio_project_name")
                 if saved_provider:
-                    st.caption(f"Audio đã lưu được tạo bằng {saved_provider}.")
+                    project_caption = (
+                        f" · Project: {saved_project_name}"
+                        if saved_project_name
+                        else ""
+                    )
+                    st.caption(
+                        f"Audio đã lưu được tạo bằng {saved_provider}{project_caption}."
+                    )
                 play_col, delete_col = st.columns(2)
                 with play_col:
                     if st.button("▶️ Phát audio đã lưu", key=f"{key_prefix}_play_saved"):
@@ -375,6 +424,7 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
                                 json={
                                     "text": text_to_speak,
                                     "provider": tts_provider,
+                                    "project_id": tts_project_id,
                                     "voice": chosen_voice,
                                     "model": chosen_model,
                                     "language": data.get("language", "vi"),
@@ -383,8 +433,11 @@ def render_answer(data: dict, key_prefix: str = "ans") -> None:
                             )
                             if save_res.status_code == 200:
                                 st.success("Đã lưu audio cho câu trả lời này.")
+                                save_payload = save_res.json()
                                 data["audio_available"] = True
-                                data["audio_filename"] = save_res.json().get("audio_filename")
+                                data["audio_filename"] = save_payload.get("audio_filename")
+                                data["audio_project_id"] = save_payload.get("audio_project_id")
+                                data["audio_project_name"] = save_payload.get("audio_project_name")
                             else:
                                 show_backend_error(save_res, "Không thể lưu audio.")
                         except requests.exceptions.RequestException as exc:
@@ -591,6 +644,20 @@ def load_tts_models(provider: str = "gemini") -> list[dict]:
                 "display_name": "Gemini (gemini-2.5-flash-preview-tts)",
             }
         ]
+
+
+@st.cache_data(ttl=600)
+def load_tts_projects(provider: str = "openai") -> list[dict]:
+    try:
+        response = requests.get(
+            f"{BACKEND_URL}/tts/projects",
+            params={"provider": provider},
+            timeout=20,
+        )
+        response.raise_for_status()
+        return response.json()
+    except Exception:
+        return [{"id": "default", "name": "Default Project"}]
 
 
 @st.cache_data(ttl=600)

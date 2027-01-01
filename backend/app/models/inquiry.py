@@ -34,6 +34,8 @@ class Inquiry(Base):
     audio_voice = Column(String(100), nullable=True)
     audio_model = Column(String(100), nullable=True)
     audio_provider = Column(String(20), nullable=True)
+    audio_project_id = Column(String(100), nullable=True)
+    audio_project_name = Column(String(255), nullable=True)
     audio_created_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 

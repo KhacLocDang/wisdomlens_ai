@@ -1,4 +1,5 @@
 import os
+import re
 import socket
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
@@ -73,6 +74,105 @@ def get_claude_max_tokens() -> int:
 
 def get_openai_api_key() -> str | None:
     return os.getenv("OPENAI_API_KEY") or None
+
+
+_OPENAI_TTS_PROJECT_SLUG_PATTERN = re.compile(r"^[a-z0-9_]+$")
+
+
+def _configured_openai_tts_project_slugs() -> list[str] | None:
+    raw = os.getenv("OPENAI_TTS_PROJECTS", "").strip()
+    if not raw:
+        return None
+
+    parts = [part.strip() for part in raw.split(",")]
+    slugs = [part.lower() for part in parts if part]
+    if not slugs:
+        raise ValueError(
+            "OPENAI_TTS_PROJECTS is configured but contains no valid project slugs"
+        )
+    if len(slugs) != len(parts):
+        raise ValueError(
+            "OPENAI_TTS_PROJECTS contains empty project slugs"
+        )
+    if len(slugs) != len(set(slugs)):
+        raise ValueError("OPENAI_TTS_PROJECTS contains duplicate project slugs")
+    invalid = [slug for slug in slugs if not _OPENAI_TTS_PROJECT_SLUG_PATTERN.fullmatch(slug)]
+    if invalid:
+        raise ValueError(
+            "OPENAI_TTS_PROJECTS slugs must contain only lowercase letters, numbers, and underscores"
+        )
+    return slugs
+
+
+def get_openai_tts_default_project_id() -> str:
+    slugs = _configured_openai_tts_project_slugs()
+    if slugs is None:
+        return "default"
+
+    configured = os.getenv("OPENAI_TTS_DEFAULT_PROJECT", "default").strip().lower()
+    if configured not in slugs:
+        raise ValueError(
+            "OPENAI_TTS_DEFAULT_PROJECT must match a project slug in OPENAI_TTS_PROJECTS"
+        )
+    return configured
+
+
+def get_openai_tts_projects() -> list[dict]:
+    slugs = _configured_openai_tts_project_slugs()
+    if slugs is None:
+        return [{"id": "default", "name": "Default Project", "is_default": True}]
+
+    default_project_id = get_openai_tts_default_project_id()
+    projects = []
+    for slug in slugs:
+        env_suffix = slug.upper()
+        name = os.getenv(
+            f"OPENAI_TTS_PROJECT_{env_suffix}_NAME",
+            slug,
+        ).strip()
+        projects.append(
+            {
+                "id": slug,
+                "name": name or slug,
+                "is_default": slug == default_project_id,
+            }
+        )
+    return projects
+
+
+def get_openai_tts_project_name(project_id: str | None = None) -> str:
+    slugs = _configured_openai_tts_project_slugs()
+    selected = (project_id or get_openai_tts_default_project_id()).strip().lower()
+
+    if slugs is None:
+        if selected != "default":
+            raise ValueError(f"Unknown OpenAI TTS project: {selected}")
+        return "Default Project"
+    if selected not in slugs:
+        raise ValueError(f"Unknown OpenAI TTS project: {selected}")
+
+    env_suffix = selected.upper()
+    name = os.getenv(
+        f"OPENAI_TTS_PROJECT_{env_suffix}_NAME",
+        selected,
+    ).strip()
+    return name or selected
+
+
+def get_openai_tts_api_key(project_id: str | None = None) -> str | None:
+    slugs = _configured_openai_tts_project_slugs()
+    selected = (project_id or get_openai_tts_default_project_id()).strip().lower()
+
+    if slugs is None:
+        if selected != "default":
+            raise ValueError(f"Unknown OpenAI TTS project: {selected}")
+        return get_openai_api_key()
+
+    if selected not in slugs:
+        raise ValueError(f"Unknown OpenAI TTS project: {selected}")
+
+    env_suffix = selected.upper()
+    return os.getenv(f"OPENAI_TTS_PROJECT_{env_suffix}_API_KEY") or None
 
 
 FALLBACK_OPENAI_MODELS = [

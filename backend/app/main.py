@@ -6,7 +6,15 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
-from app.config import get_claude_model, get_embedding_model, use_fake_answers, use_rag
+from app.config import (
+    get_claude_model,
+    get_embedding_model,
+    get_openai_tts_default_project_id,
+    get_openai_tts_project_name,
+    get_openai_tts_projects,
+    use_fake_answers,
+    use_rag,
+)
 from app.config import get_audio_storage_root
 from app.database import check_db_connection, get_db
 from app.repositories.inquiry_repository import (
@@ -48,6 +56,7 @@ from app.schemas import (
     PromptItemResponse,
     PromptUpdateRequest,
     TTSModelInfo,
+    TTSProjectInfo,
     TTSRequest,
     TTSProvider,
     TTSVoiceInfo,
@@ -134,6 +143,17 @@ def list_tts_voices_endpoint(provider: TTSProvider = Query("gemini")):
     return list_tts_voices(provider)
 
 
+@app.get("/tts/projects", response_model=list[TTSProjectInfo])
+def list_tts_projects_endpoint(provider: TTSProvider = Query("openai")):
+    """List configured TTS projects. Gemini project selection is not enabled yet."""
+    if provider == "gemini":
+        return []
+    try:
+        return get_openai_tts_projects()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/tts/synthesize")
 def synthesize_speech_endpoint(request: TTSRequest):
     """Synthesize text into speech audio and return audio stream."""
@@ -144,6 +164,7 @@ def synthesize_speech_endpoint(request: TTSRequest):
             voice=request.voice,
             model=request.model,
             language=request.language,
+            project_id=request.project_id,
         )
         return Response(
             content=audio_bytes,
@@ -595,6 +616,8 @@ def create_manual_research_endpoint(
         audio_voice=inquiry.audio_voice,
         audio_model=inquiry.audio_model,
         audio_provider=getattr(inquiry, "audio_provider", None),
+        audio_project_id=getattr(inquiry, "audio_project_id", None),
+        audio_project_name=getattr(inquiry, "audio_project_name", None),
         answer_type=inquiry.answer_type,
         manual_fields=[],
         ai_source=None,
@@ -635,6 +658,8 @@ def get_inquiry_endpoint(inquiry_id: int, db: Session = Depends(get_db)):
         audio_voice=inquiry.audio_voice,
         audio_model=inquiry.audio_model,
         audio_provider=getattr(inquiry, "audio_provider", None),
+        audio_project_id=getattr(inquiry, "audio_project_id", None),
+        audio_project_name=getattr(inquiry, "audio_project_name", None),
         answer_type=inquiry.answer_type or "generated",
         manual_fields=inquiry.manual_fields or [],
         ai_source=inquiry.ai_source,
@@ -689,6 +714,8 @@ def update_inquiry_endpoint(
         audio_voice=updated.audio_voice,
         audio_model=updated.audio_model,
         audio_provider=getattr(updated, "audio_provider", None),
+        audio_project_id=getattr(updated, "audio_project_id", None),
+        audio_project_name=getattr(updated, "audio_project_name", None),
         answer_type=updated.answer_type or "generated",
         manual_fields=updated.manual_fields or [],
         ai_source=updated.ai_source,
@@ -738,6 +765,8 @@ def fork_inquiry_endpoint(
         audio_voice=None,
         audio_model=None,
         audio_provider=None,
+        audio_project_id=None,
+        audio_project_name=None,
         answer_type=forked.answer_type or "generated",
         manual_fields=forked.manual_fields or [],
         ai_source=forked.ai_source,
@@ -764,6 +793,7 @@ def save_inquiry_audio_endpoint(
             voice=request.voice,
             model=request.model,
             language=request.language,
+            project_id=request.project_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -779,6 +809,11 @@ def save_inquiry_audio_endpoint(
         voice=request.voice,
         model=request.model,
     )
+    project_id = None
+    project_name = None
+    if request.provider == "openai":
+        project_id = (request.project_id or get_openai_tts_default_project_id()).strip().lower()
+        project_name = get_openai_tts_project_name(project_id)
     file_path = root / f"inquiry_{inquiry_id}.wav"
     file_path.parent.mkdir(parents=True, exist_ok=True)
     file_path.write_bytes(audio_bytes)
@@ -791,6 +826,8 @@ def save_inquiry_audio_endpoint(
         audio_voice=voice_name,
         audio_model=model_id,
         audio_provider=request.provider,
+        audio_project_id=project_id,
+        audio_project_name=project_name,
     )
     return InquiryAudioResponse(
         inquiry_id=inquiry_id,
@@ -800,6 +837,8 @@ def save_inquiry_audio_endpoint(
         audio_voice=updated.audio_voice,
         audio_model=updated.audio_model,
         audio_provider=getattr(updated, "audio_provider", None),
+        audio_project_id=getattr(updated, "audio_project_id", None),
+        audio_project_name=getattr(updated, "audio_project_name", None),
         audio_created_at=getattr(updated, "audio_created_at", None),
     )
 
@@ -843,5 +882,7 @@ def delete_inquiry_audio_endpoint(inquiry_id: int, db: Session = Depends(get_db)
         audio_voice=None,
         audio_model=None,
         audio_provider=None,
+        audio_project_id=None,
+        audio_project_name=None,
         audio_created_at=None,
     )

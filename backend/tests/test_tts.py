@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from app import config
 from app.main import app
 from app.services import tts_service
 
@@ -139,7 +140,7 @@ def test_synthesize_openai_speech_uses_realtime_and_wraps_pcm_as_wav(monkeypatch
             observed["connect"] = kwargs
             return FakeConnection()
 
-    monkeypatch.setattr(tts_service, "get_openai_api_key", lambda: "test-key")
+    monkeypatch.setattr(tts_service, "get_openai_tts_api_key", lambda project_id=None: "test-key")
     monkeypatch.setattr(tts_service, "AsyncOpenAI", FakeClient)
 
     audio, mime_type = tts_service.synthesize_openai_speech(
@@ -163,12 +164,12 @@ def test_synthesize_openai_speech_uses_realtime_and_wraps_pcm_as_wav(monkeypatch
 
 
 def test_synthesize_openai_speech_rejects_missing_key(monkeypatch):
-    monkeypatch.setattr(tts_service, "get_openai_api_key", lambda: None)
+    monkeypatch.setattr(tts_service, "get_openai_tts_api_key", lambda project_id=None: None)
 
     try:
         tts_service.synthesize_openai_speech("Xin chào.")
     except ValueError as exc:
-        assert "OPENAI_API_KEY" in str(exc)
+        assert "API key" in str(exc)
     else:
         raise AssertionError("Expected missing OpenAI API key to be rejected")
 
@@ -208,7 +209,7 @@ def test_synthesize_openai_speech_rejects_empty_audio(monkeypatch):
         async def __aexit__(self, exc_type, exc_value, traceback):
             return False
 
-    monkeypatch.setattr(tts_service, "get_openai_api_key", lambda: "test-key")
+    monkeypatch.setattr(tts_service, "get_openai_tts_api_key", lambda project_id=None: "test-key")
     monkeypatch.setattr(tts_service, "AsyncOpenAI", FakeClient)
 
     try:
@@ -241,6 +242,87 @@ def test_list_openai_tts_models_and_voices():
     assert "marin" in [voice["id"] for voice in voices_response.json()]
 
 
+def test_list_openai_tts_projects(monkeypatch):
+    monkeypatch.setattr(
+        "app.main.get_openai_tts_projects",
+        lambda: [
+            {"id": "default", "name": "Default Project", "is_default": False},
+            {"id": "project_one", "name": "Project thứ nhất", "is_default": True},
+        ],
+    )
+
+    response = client.get("/tts/projects", params={"provider": "openai"})
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": "default", "name": "Default Project", "is_default": False},
+        {"id": "project_one", "name": "Project thứ nhất", "is_default": True},
+    ]
+
+
+def test_openai_tts_project_registry(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_TTS_PROJECTS", "default,project_one")
+    monkeypatch.setenv("OPENAI_TTS_DEFAULT_PROJECT", "project_one")
+    monkeypatch.setenv("OPENAI_TTS_PROJECT_DEFAULT_NAME", "Default Project")
+    monkeypatch.setenv("OPENAI_TTS_PROJECT_DEFAULT_API_KEY", "default-key")
+    monkeypatch.setenv("OPENAI_TTS_PROJECT_PROJECT_ONE_NAME", "Project thứ nhất")
+    monkeypatch.setenv("OPENAI_TTS_PROJECT_PROJECT_ONE_API_KEY", "project-one-key")
+
+    assert config.get_openai_tts_default_project_id() == "project_one"
+    assert config.get_openai_tts_projects() == [
+        {"id": "default", "name": "Default Project", "is_default": False},
+        {"id": "project_one", "name": "Project thứ nhất", "is_default": True},
+    ]
+    assert config.get_openai_tts_api_key("project_one") == "project-one-key"
+    assert config.get_openai_tts_project_name("project_one") == "Project thứ nhất"
+
+
+def test_openai_tts_legacy_key_fallback(monkeypatch):
+    monkeypatch.delenv("OPENAI_TTS_PROJECTS", raising=False)
+    monkeypatch.delenv("OPENAI_TTS_DEFAULT_PROJECT", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "legacy-key")
+
+    assert config.get_openai_tts_api_key() == "legacy-key"
+    assert config.get_openai_tts_project_name() == "Default Project"
+
+
+def test_openai_tts_unknown_project_does_not_fallback(monkeypatch):
+    monkeypatch.setenv("OPENAI_TTS_PROJECTS", "default,project_one")
+    monkeypatch.setenv("OPENAI_TTS_DEFAULT_PROJECT", "default")
+    monkeypatch.setenv("OPENAI_TTS_PROJECT_DEFAULT_API_KEY", "default-key")
+    monkeypatch.setenv("OPENAI_TTS_PROJECT_PROJECT_ONE_API_KEY", "project-one-key")
+
+    try:
+        config.get_openai_tts_api_key("unknown")
+    except ValueError as exc:
+        assert "Unknown OpenAI TTS project" in str(exc)
+    else:
+        raise AssertionError("Unknown project should not fallback")
+
+
+def test_openai_tts_malformed_registry_does_not_fallback(monkeypatch):
+    monkeypatch.setenv("OPENAI_TTS_PROJECTS", ",,")
+    monkeypatch.setenv("OPENAI_API_KEY", "legacy-key")
+
+    try:
+        config.get_openai_tts_api_key()
+    except ValueError as exc:
+        assert "contains no valid project slugs" in str(exc)
+    else:
+        raise AssertionError("Malformed registry should not fallback to legacy key")
+
+
+def test_openai_tts_missing_selected_key_does_not_fallback(monkeypatch):
+    monkeypatch.setenv("OPENAI_TTS_PROJECTS", "default,project_one")
+    monkeypatch.setenv("OPENAI_TTS_DEFAULT_PROJECT", "default")
+    monkeypatch.setenv("OPENAI_API_KEY", "legacy-key")
+    monkeypatch.delenv("OPENAI_TTS_PROJECT_DEFAULT_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_TTS_PROJECT_PROJECT_ONE_API_KEY", raising=False)
+
+    assert config.get_openai_tts_api_key("project_one") is None
+
+
 def test_tts_endpoints_reject_unknown_provider():
     assert client.get("/tts/models", params={"provider": "unknown"}).status_code == 422
     assert client.get("/tts/voices", params={"provider": "unknown"}).status_code == 422
@@ -267,7 +349,14 @@ def test_tts_synthesize_success(monkeypatch):
         wf.writeframes(b"\x00" * 4800)
     dummy_wav_bytes = wav_buffer.getvalue()
 
-    def fake_synthesize_tts(text, provider="gemini", voice=None, model=None, language="vi"):
+    def fake_synthesize_tts(
+        text,
+        provider="gemini",
+        voice=None,
+        model=None,
+        language="vi",
+        project_id=None,
+    ):
         assert len(text) > 0
         assert provider == "gemini"
         return dummy_wav_bytes, "audio/wav"
@@ -303,6 +392,7 @@ def test_tts_synthesize_routes_to_openai_provider(monkeypatch):
         json={
             "text": "Xin chào.",
             "provider": "openai",
+            "project_id": "project_one",
             "voice": "marin",
             "model": "gpt-realtime-2.1-mini",
             "language": "vi",
@@ -313,10 +403,32 @@ def test_tts_synthesize_routes_to_openai_provider(monkeypatch):
     assert observed == {
         "text": "Xin chào.",
         "provider": "openai",
+        "project_id": "project_one",
         "voice": "marin",
         "model": "gpt-realtime-2.1-mini",
         "language": "vi",
     }
+
+
+def test_tts_synthesize_unknown_openai_project(monkeypatch):
+    monkeypatch.setattr(
+        "app.main.synthesize_tts",
+        lambda **kwargs: (_ for _ in ()).throw(
+            ValueError("Unknown OpenAI TTS project: unknown")
+        ),
+    )
+
+    response = client.post(
+        "/tts/synthesize",
+        json={
+            "text": "Xin chào.",
+            "provider": "openai",
+            "project_id": "unknown",
+        },
+    )
+
+    assert response.status_code == 400
+    assert "Unknown OpenAI TTS project" in response.json()["detail"]
 
 
 def test_tts_synthesize_defaults_to_gemini(monkeypatch):
@@ -332,3 +444,4 @@ def test_tts_synthesize_defaults_to_gemini(monkeypatch):
 
     assert response.status_code == 200
     assert observed["provider"] == "gemini"
+    assert observed["project_id"] is None

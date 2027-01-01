@@ -144,12 +144,16 @@ def update_inquiry_audio(
     audio_voice: str | None,
     audio_model: str | None,
     audio_provider: str | None = None,
+    audio_project_id: str | None = None,
+    audio_project_name: str | None = None,
 ) -> Inquiry:
     inquiry.audio_filename = audio_filename
     inquiry.audio_mime_type = audio_mime_type
     inquiry.audio_voice = audio_voice
     inquiry.audio_model = audio_model
     inquiry.audio_provider = audio_provider
+    inquiry.audio_project_id = audio_project_id
+    inquiry.audio_project_name = audio_project_name
     inquiry.audio_created_at = datetime.now(timezone.utc)
     db.add(inquiry)
     db.commit()
@@ -163,6 +167,8 @@ def clear_inquiry_audio(db: Session, inquiry: Inquiry) -> Inquiry:
     inquiry.audio_voice = None
     inquiry.audio_model = None
     inquiry.audio_provider = None
+    inquiry.audio_project_id = None
+    inquiry.audio_project_name = None
     inquiry.audio_created_at = None
     db.add(inquiry)
     db.commit()

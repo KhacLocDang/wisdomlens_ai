@@ -19,7 +19,7 @@ from app.config import (
     get_gemini_api_key,
     get_gemini_tts_model,
     get_gemini_tts_voice,
-    get_openai_api_key,
+    get_openai_tts_api_key,
     get_openai_tts_model,
     get_openai_tts_voice,
     normalize_model_id,
@@ -397,6 +397,7 @@ def synthesize_openai_speech(
     voice: str | None = None,
     model: str | None = None,
     language: str = "vi",
+    project_id: str | None = None,
 ) -> tuple[bytes, str]:
     """Generate WAV audio from text using OpenAI's Realtime API.
 
@@ -406,9 +407,12 @@ def synthesize_openai_speech(
     if not clean_text:
         raise ValueError("Text content cannot be empty for speech synthesis")
 
-    api_key = get_openai_api_key()
+    api_key = get_openai_tts_api_key(project_id)
     if not api_key:
-        raise ValueError("OPENAI_API_KEY is not configured for Text-to-Speech")
+        project_label = project_id or "default"
+        raise ValueError(
+            f"OpenAI TTS API key is not configured for project '{project_label}'"
+        )
 
     model_id = (model or get_openai_tts_model()).strip()
     voice_name = (voice or get_openai_tts_voice()).strip()
@@ -447,10 +451,17 @@ def synthesize_tts(
     voice: str | None = None,
     model: str | None = None,
     language: str = "vi",
+    project_id: str | None = None,
 ) -> tuple[bytes, str]:
     """Synthesize speech with the requested provider; Gemini remains the default."""
     if provider == "gemini":
         return synthesize_speech(text, voice=voice, model=model, language=language)
     if provider == "openai":
-        return synthesize_openai_speech(text, voice=voice, model=model, language=language)
+        return synthesize_openai_speech(
+            text,
+            voice=voice,
+            model=model,
+            language=language,
+            project_id=project_id,
+        )
     raise ValueError(f"Unsupported TTS provider: {provider}")

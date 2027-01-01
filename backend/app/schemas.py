@@ -113,6 +113,8 @@ class InquiryDetail(AskResponse):
     audio_voice: str | None = None
     audio_model: str | None = None
     audio_provider: TTSProvider | None = None
+    audio_project_id: str | None = None
+    audio_project_name: str | None = None
     answer_type: str = "generated"
     manual_fields: list[str] = Field(default_factory=list)
     ai_source: str | None = None
@@ -156,6 +158,8 @@ class InquiryAudioResponse(BaseModel):
     audio_voice: str | None = None
     audio_model: str | None = None
     audio_provider: TTSProvider | None = None
+    audio_project_id: str | None = None
+    audio_project_name: str | None = None
     audio_created_at: datetime | None = None
 
 
@@ -214,11 +218,22 @@ class TTSModelInfo(BaseModel):
     display_name: str
 
 
+class TTSProjectInfo(BaseModel):
+    id: str
+    name: str
+    is_default: bool = False
+
+
 class TTSRequest(BaseModel):
     text: str = Field(..., min_length=1, examples=["Cuộc sống là một hành trình liên tục thay đổi."])
     provider: TTSProvider = Field(
         default="gemini",
         description="TTS provider. Defaults to Gemini for backward compatibility.",
+    )
+    project_id: str | None = Field(
+        default=None,
+        examples=["default", "project_one"],
+        description="OpenAI TTS project slug. Defaults to the configured default project.",
     )
     voice: str | None = Field(
         default=None,
